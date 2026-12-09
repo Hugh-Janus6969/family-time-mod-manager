@@ -29,8 +29,31 @@ When BepInEx is installed, the manager also installs its built-in **Mods Menu** 
 It follows the game's language setting for its own text, and keyboard/gamepad navigation works through the game's menu system.
 
 - **Where the list comes from:** before every Apply/Play the manager writes `BepInEx/plugins/FamilyTimeModsMenu/mods.txt`. It lists the mods that are turned on, not counting BepInEx itself or the Mods Menu.
-- **Testing the layout:** set `SampleModCount` in `BepInEx/config/com.arklo.familytime.modsmenu.cfg` to show that many made-up mods instead of the real list. Set it back to 0 afterwards.
+- **Scrolling Table of Contents:** when the main menu has more buttons than fit on the page, the list scrolls: mouse wheel, the small up/down arrows (copies of the book's page arrow, shown only when there's more to see), or the scroll bar beside the list. With a gamepad, the list follows the selected button. With few enough buttons, the page looks exactly like the original.
+- **Testing the layout:** in `BepInEx/config/com.arklo.familytime.modsmenu.cfg`, set `SampleModCount` to show that many made-up mods instead of the real list, or `SampleMenuButtonCount` to add that many dummy main menu buttons. Set them back to 0 afterwards.
 - **Turning it off:** players can switch the Mods Menu off in the Library like any mod. It can't be deleted, because it's part of the manager, and it updates automatically with new manager versions.
+- **Adding your own main menu button** (for example "Multiplayer"): reference `FamilyTimeModsMenu.dll` from your plugin and call `MainMenuButtons.Add`. Buttons are copies of the game's own, so they match its font and style, and they always sit above Quit Game.
+
+  ```csharp
+  using BepInEx;
+  using FamilyTimeModsMenu;
+
+  [BepInPlugin("yourname.multiplayer", "Multiplayer", "1.0.0")]
+  [BepInDependency("com.arklo.familytime.modsmenu")]
+  public class MultiplayerPlugin : BaseUnityPlugin
+  {
+      private void Awake()
+      {
+          MainMenuButtons.Add("yourname.multiplayer", () => "Multiplayer", OpenLobby,
+              order: 500,                                   // lower comes first; the Mods button is 900
+              visible: () => MainMenuButtons.InTitleScreen); // hide it in the pause menu during play
+      }
+
+      private void OpenLobby() { /* your code */ }
+  }
+  ```
+
+  The label is a function so it can follow the game's language; there's also an overload that takes plain text. Adding the same id again replaces the button, and `MainMenuButtons.Remove(id)` takes it away.
 - **Source:** `plugin/ModsMenu/ModsMenuPlugin.cs` (BepInEx 5 + Harmony). The compiled plugin is in `vendor/plugins/FamilyTimeModsMenu/`.
 - **Rebuilding it:** install Mono, then run `REFS=<folder> plugin/build.sh`, where `<folder>` contains the game's `FamilyTime_Data/Managed` DLLs (including `Unity.InputSystem.dll`) plus `BepInEx.dll` and `0Harmony.dll` from `BepInEx/core`. Those DLLs belong to the game and BepInEx, so they aren't in this repo. Compile against the game's own (stripped) Unity DLLs: if something doesn't compile, it doesn't exist in this game.
 

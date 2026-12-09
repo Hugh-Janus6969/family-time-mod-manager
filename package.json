@@ -1,6 +1,6 @@
 {
   "name": "family-time-mod-manager",
-  "version": "1.1.2",
+  "version": "1.2.2",
   "description": "A mod manager for Family Time: install, toggle, order and share mods.",
   "main": "src/main.js",
   "scripts": {

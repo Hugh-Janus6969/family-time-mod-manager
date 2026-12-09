@@ -13,6 +13,7 @@ using HarmonyLib;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Events;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace FamilyTimeModsMenu
@@ -26,6 +27,7 @@ namespace FamilyTimeModsMenu
         internal static ManualLogSource Log;
         internal static ConfigEntry<bool> DumpLayout;
         internal static ConfigEntry<int> SampleMods;
+        internal static ConfigEntry<int> SampleButtons;
         internal static string PluginDir;
 
         private void Awake()
@@ -36,8 +38,88 @@ namespace FamilyTimeModsMenu
                 "Write the main menu's layout to the BepInEx log (for troubleshooting).");
             SampleMods = Config.Bind("Debug", "SampleModCount", 0,
                 "Show this many made-up mods instead of the real list (for testing the Mods page layout). 0 = off.");
+            SampleButtons = Config.Bind("Debug", "SampleMenuButtonCount", 0,
+                "Add this many made-up buttons to the main menu (for testing the scrolling Table of Contents). 0 = off.");
+            for (int i = 1; i <= SampleButtons.Value; i++)
+            {
+                int n = i;
+                MainMenuButtons.Add("sample-" + n, "Sample Button " + n, () => Log.LogInfo($"Sample Button {n} clicked"), 500 + n);
+            }
             new Harmony(Guid).PatchAll(typeof(ModsMenuPlugin).Assembly);
             Log.LogInfo($"Mods Menu {Version} loaded; {ModList.Load().Count} mod(s) listed.");
+        }
+    }
+
+    /// <summary>
+    /// Add your own buttons to the game's main menu (the book's Table of Contents).
+    /// Buttons are copies of the game's own, so they match its font and style, and are placed above
+    /// "Quit Game". When there are more buttons than fit on the page, the list scrolls.
+    /// <code>
+    /// // In your plugin (add [BepInDependency("com.arklo.familytime.modsmenu")]):
+    /// MainMenuButtons.Add("mymod.multiplayer", () => "Multiplayer", OpenLobby,
+    ///     visible: () => MainMenuButtons.InTitleScreen);
+    /// </code>
+    /// </summary>
+    public static class MainMenuButtons
+    {
+        /// <summary>Order of the built-in Mods button. Lower numbers come first; everything sits above Quit Game.</summary>
+        public const int ModsButtonOrder = 900;
+
+        internal sealed class Entry
+        {
+            public string Id;
+            public Func<string> Label;
+            public Action OnClick;
+            public int Order;
+            public Func<bool> Visible;
+        }
+
+        internal static readonly List<Entry> Entries = new List<Entry>();
+        internal static event Action Changed;
+
+        /// <summary>
+        /// Add (or replace) a main menu button.
+        /// </summary>
+        /// <param name="id">Unique id, e.g. "yourmod.multiplayer". Adding the same id again replaces the button.</param>
+        /// <param name="label">Text on the button. Called again when the game's language changes.</param>
+        /// <param name="onClick">What the button does.</param>
+        /// <param name="order">Position: lower comes first. The Mods button is 900; default 500 puts yours above it.</param>
+        /// <param name="visible">Optional: return false to hide the button (checked each time the menu opens).</param>
+        public static void Add(string id, Func<string> label, Action onClick, int order = 500, Func<bool> visible = null)
+        {
+            if (string.IsNullOrEmpty(id)) throw new ArgumentException("id is required", nameof(id));
+            if (label == null) throw new ArgumentNullException(nameof(label));
+            Entries.RemoveAll(e => e.Id == id);
+            Entries.Add(new Entry { Id = id, Label = label, OnClick = onClick, Order = order, Visible = visible });
+            Changed?.Invoke();
+        }
+
+        /// <summary>Add (or replace) a main menu button with fixed text.</summary>
+        public static void Add(string id, string label, Action onClick, int order = 500, Func<bool> visible = null)
+            => Add(id, () => label, onClick, order, visible);
+
+        /// <summary>Remove a button you added. Returns false if there was none with that id.</summary>
+        public static bool Remove(string id)
+        {
+            bool removed = Entries.RemoveAll(e => e.Id == id) > 0;
+            if (removed) Changed?.Invoke();
+            return removed;
+        }
+
+        /// <summary>True on the title screen's book; false in the pause menu during play.</summary>
+        public static bool InTitleScreen
+        {
+            get
+            {
+                try
+                {
+                    var session = AccessTools.Property(typeof(family.GameSession), "Instance")?.GetValue(null, null);
+                    if (session == null) return true;
+                    var state = AccessTools.Property(session.GetType(), "State")?.GetValue(session, null);
+                    return state != null && Convert.ToInt32(state) <= 2; // PreparingTitle, Title, Menu
+                }
+                catch { return true; }
+            }
         }
     }
 
@@ -212,9 +294,218 @@ namespace FamilyTimeModsMenu
     [HarmonyPatch(typeof(GAT.PauseMenuBook), "ShowPage")]
     internal static class ShowPagePatch
     {
-        private static void Postfix(UnityEngine.GameObject page)
+        private static void Postfix(GAT.PauseMenuBook __instance, UnityEngine.GameObject page)
         {
             if (ModsMenu.IsModsPage(page)) ModsMenu.UpdateArrows(page);
+            else if (page != null && page == Traverse.Create(__instance).Field("mainMenu").GetValue<GameObject>()) ModsMenu.OnMenuShown(__instance);
+        }
+    }
+
+    /// <summary>Re-check extra buttons (visibility, scrolling) each time the book opens.</summary>
+    [HarmonyPatch(typeof(GAT.PauseMenuBook), "Open")]
+    internal static class OpenPatch
+    {
+        private static void Postfix(GAT.PauseMenuBook __instance) => ModsMenu.OnMenuShown(__instance);
+    }
+
+    /// <summary>
+    /// Scrolling for the Table of Contents once it has more buttons than fit: the buttons move into a
+    /// clipped list with a scroll bar in the book's ink colour and up/down arrows made from the book's
+    /// own page arrow. Also scrolls with the mouse wheel and follows keyboard/gamepad focus.
+    /// </summary>
+    internal sealed class TocScroller : MonoBehaviour, IScrollHandler
+    {
+        private static readonly Color Ink = new Color(0.567f, 0.430f, 0.197f, 1f);
+
+        private RectTransform _viewport, _content;
+        private Scrollbar _bar;
+        private GameObject _up, _down;
+        private float _step = 145f, _pos;
+        private bool _settingBar;
+        private GameObject _lastSelected;
+
+        private float Max => _content == null || _viewport == null ? 0f : Mathf.Max(0f, _content.rect.height - _viewport.rect.height);
+
+        public static TocScroller Build(GAT.PauseMenuBook book, RectTransform page, Button template)
+        {
+            LayoutRebuilder.ForceRebuildLayoutImmediate(page);
+            var vlg = page.GetComponent<VerticalLayoutGroup>();
+            float spacing = vlg != null ? vlg.spacing : 20f;
+            int padL = vlg != null ? vlg.padding.left : 0, padR = vlg != null ? vlg.padding.right : 0;
+            float bottomMargin = Mathf.Max(vlg != null ? vlg.padding.bottom : 0, 40f);
+            const float barSpace = 70f;
+
+            // Lowest point of the page title ("Table of Contents"), in the page's own coordinates.
+            float titleBottom = page.rect.yMax - 160f;
+            var title = page.Find("Title") as RectTransform;
+            if (title != null)
+            {
+                var corners = new Vector3[4];
+                title.GetWorldCorners(corners);
+                titleBottom = Mathf.Min(page.InverseTransformPoint(corners[0]).y, page.InverseTransformPoint(corners[1]).y);
+            }
+            if (vlg != null) vlg.enabled = false; // the title stays exactly where the layout put it
+
+            float top = titleBottom - Mathf.Max(spacing, 24f); // same gap the layout left under the title
+
+            // Viewport (clips the list) + content (keeps the game's spacing/alignment).
+            var vpGo = new GameObject("FTMM_TocViewport", typeof(RectTransform), typeof(RectMask2D), typeof(Image));
+            vpGo.layer = page.gameObject.layer;
+            var vp = (RectTransform)vpGo.transform;
+            vp.SetParent(page, false);
+            vp.anchorMin = Vector2.zero; vp.anchorMax = Vector2.one; vp.pivot = new Vector2(0.5f, 1f);
+            vp.offsetMin = new Vector2(padL + barSpace * 0.5f, bottomMargin);
+            vp.offsetMax = new Vector2(-(padR + barSpace), -(page.rect.yMax - top));
+            vpGo.GetComponent<Image>().color = new Color(0, 0, 0, 0); // invisible; receives the mouse wheel
+
+            var cGo = new GameObject("FTMM_TocList", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
+            cGo.layer = vpGo.layer;
+            var content = (RectTransform)cGo.transform;
+            content.SetParent(vp, false);
+            content.anchorMin = new Vector2(0, 1); content.anchorMax = new Vector2(1, 1); content.pivot = new Vector2(0.5f, 1);
+            content.anchoredPosition = Vector2.zero; content.sizeDelta = Vector2.zero;
+            var cl = cGo.GetComponent<VerticalLayoutGroup>();
+            cl.spacing = spacing;
+            cl.childAlignment = vlg != null ? vlg.childAlignment : TextAnchor.UpperCenter;
+            cl.childControlWidth = vlg == null || vlg.childControlWidth;
+            cl.childControlHeight = vlg == null || vlg.childControlHeight;
+            cl.childForceExpandWidth = vlg != null && vlg.childForceExpandWidth;
+            cl.childForceExpandHeight = false;
+            cGo.GetComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+            // Move every button (in order) from the page into the list; the title stays on the page.
+            var moving = new List<Transform>();
+            for (int i = 0; i < page.childCount; i++)
+            {
+                var c = page.GetChild(i);
+                if (c != vp && c.GetComponent<Selectable>() != null) moving.Add(c);
+            }
+            foreach (var c in moving) c.SetParent(content, false);
+
+            var sc = vpGo.AddComponent<TocScroller>();
+            sc._viewport = vp; sc._content = content;
+            sc._step = ((RectTransform)template.transform).rect.height + spacing;
+
+            // Scroll bar: a thin ink track with a darker handle, between the two arrows.
+            const float arrowSpace = 70f;
+            var trackGo = new GameObject("FTMM_TocScrollbar", typeof(RectTransform), typeof(Image), typeof(Scrollbar));
+            trackGo.layer = vpGo.layer;
+            var track = (RectTransform)trackGo.transform;
+            track.SetParent(page, false);
+            track.anchorMin = new Vector2(1, 0); track.anchorMax = new Vector2(1, 1); track.pivot = new Vector2(0.5f, 0.5f);
+            track.offsetMin = new Vector2(-(padR + barSpace * 0.5f) - 9f, bottomMargin + arrowSpace);
+            track.offsetMax = new Vector2(-(padR + barSpace * 0.5f) + 9f, -(page.rect.yMax - top) - arrowSpace);
+            trackGo.GetComponent<Image>().color = new Color(Ink.r, Ink.g, Ink.b, 0.35f);
+
+            var areaGo = new GameObject("Sliding Area", typeof(RectTransform));
+            areaGo.layer = vpGo.layer;
+            var area = (RectTransform)areaGo.transform;
+            area.SetParent(track, false);
+            area.anchorMin = Vector2.zero; area.anchorMax = Vector2.one; area.offsetMin = area.offsetMax = Vector2.zero;
+            var handleGo = new GameObject("Handle", typeof(RectTransform), typeof(Image));
+            handleGo.layer = vpGo.layer;
+            var handle = (RectTransform)handleGo.transform;
+            handle.SetParent(area, false);
+            handle.offsetMin = handle.offsetMax = Vector2.zero;
+            var handleImg = handleGo.GetComponent<Image>();
+            handleImg.color = new Color(Ink.r * 0.7f, Ink.g * 0.7f, Ink.b * 0.7f, 1f); // darker ink, like the selected tags
+
+            var bar = trackGo.GetComponent<Scrollbar>();
+            bar.handleRect = handle; bar.targetGraphic = handleImg;
+            bar.direction = Scrollbar.Direction.TopToBottom;
+            var nav = bar.navigation; nav.mode = Navigation.Mode.None; bar.navigation = nav; // keep gamepad focus on buttons
+            bar.onValueChanged.AddListener(v => { if (!sc._settingBar) sc.SetPos(v * sc.Max); });
+            sc._bar = bar;
+            RaiseAboveBook(trackGo);
+
+            // Up/down arrows: the book's own page arrow, turned.
+            var arrow = Traverse.Create(book).Field("backPageButton").GetValue<GameObject>();
+            float barX = -(padR + barSpace * 0.5f);
+            sc._up = MakeArrow(arrow, page, "FTMM_TocUp", -90f, new Vector2(1, 1), new Vector2(barX, -(page.rect.yMax - top) - arrowSpace * 0.5f), () => sc.Step(-1));
+            sc._down = MakeArrow(arrow, page, "FTMM_TocDown", 90f, new Vector2(1, 0), new Vector2(barX, bottomMargin + arrowSpace * 0.5f), () => sc.Step(+1));
+
+            sc.Refresh();
+            return sc;
+        }
+
+        private static GameObject MakeArrow(GameObject original, RectTransform page, string name, float angle, Vector2 anchor, Vector2 pos, UnityAction onClick)
+        {
+            if (original == null) return null;
+            bool wasActive = original.activeSelf;
+            var go = UnityEngine.Object.Instantiate(original, page, false);
+            original.SetActive(wasActive);
+            go.name = name;
+            var rt = (RectTransform)go.transform;
+            rt.anchorMin = rt.anchorMax = anchor; rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.anchoredPosition = pos;
+            rt.localRotation = Quaternion.Euler(0, 0, angle);
+            rt.localScale = Vector3.one * 0.75f;
+            var b = go.GetComponent<Button>() ?? go.GetComponentInChildren<Button>(true);
+            if (b != null)
+            {
+                b.onClick = new Button.ButtonClickedEvent(); b.onClick.AddListener(onClick);
+                var nav = b.navigation; nav.mode = Navigation.Mode.None; b.navigation = nav;
+            }
+            RaiseAboveBook(go);
+            go.SetActive(true);
+            return go;
+        }
+
+        /// <summary>The book lays invisible panels over the top of the page; give a control its own sorting layer so it can be clicked.</summary>
+        private static void RaiseAboveBook(GameObject go)
+        {
+            var canvas = go.GetComponent<Canvas>() ?? go.AddComponent<Canvas>();
+            canvas.overrideSorting = true;
+            canvas.sortingOrder = 500;
+            if (go.GetComponent<GraphicRaycaster>() == null) go.AddComponent<GraphicRaycaster>();
+        }
+
+        /// <summary>Recalculate after buttons were added, removed, shown or hidden.</summary>
+        public void Refresh()
+        {
+            if (_content == null) return;
+            LayoutRebuilder.ForceRebuildLayoutImmediate(_content);
+            bool overflow = Max > 0.5f;
+            if (_bar != null)
+            {
+                _bar.gameObject.SetActive(overflow);
+                _bar.size = Mathf.Clamp(_viewport.rect.height / Mathf.Max(1f, _content.rect.height), 0.1f, 1f);
+            }
+            SetPos(_pos);
+        }
+
+        public void Step(int direction) => SetPos(_pos + direction * _step);
+
+        public void OnScroll(PointerEventData eventData) => SetPos(_pos - eventData.scrollDelta.y * _step * 0.5f);
+
+        private void SetPos(float p)
+        {
+            float max = Max;
+            _pos = Mathf.Clamp(p, 0f, max);
+            if (_content != null) _content.anchoredPosition = new Vector2(_content.anchoredPosition.x, _pos);
+            if (_bar != null) { _settingBar = true; _bar.value = max > 0 ? _pos / max : 0f; _settingBar = false; }
+            // Like the book's page arrows: only shown when there is somewhere to go.
+            if (_up != null) _up.SetActive(_pos > 0.5f);
+            if (_down != null) _down.SetActive(_pos < max - 0.5f);
+        }
+
+        private void Update()
+        {
+            // Keyboard/gamepad: keep the focused button in view.
+            var es = EventSystem.current;
+            var sel = es != null ? es.currentSelectedGameObject : null;
+            if (sel == null || sel == _lastSelected) return;
+            _lastSelected = sel;
+            if (!sel.transform.IsChildOf(_content)) return;
+            var rt = sel.transform as RectTransform;
+            if (rt == null) return;
+            var corners = new Vector3[4];
+            rt.GetWorldCorners(corners);
+            float minY = float.MaxValue, maxY = float.MinValue;
+            foreach (var c in corners) { var l = _viewport.InverseTransformPoint(c); minY = Mathf.Min(minY, l.y); maxY = Mathf.Max(maxY, l.y); }
+            var r = _viewport.rect;
+            if (minY < r.yMin) SetPos(_pos + (r.yMin - minY));
+            else if (maxY > r.yMax) SetPos(_pos - (maxY - r.yMax));
         }
     }
 
@@ -252,25 +543,129 @@ namespace FamilyTimeModsMenu
         private static readonly MethodInfo ShowPageMethod = AccessTools.Method(typeof(GAT.PauseMenuBook), "ShowPage");
         private static readonly MethodInfo AddMenuPageMethod = AccessTools.Method(typeof(GAT.PauseMenuBook), "AddMenuPage");
 
+        /// <summary>Everything we track for one book's Table of Contents.</summary>
+        private sealed class TocState
+        {
+            public GAT.PauseMenuBook Book;
+            public GameObject MainMenu;
+            public RectTransform RightPage;
+            public Button Template, Quit, ModsButton;
+            public readonly Dictionary<string, Button> Extras = new Dictionary<string, Button>();
+            public TocScroller Scroller;
+        }
+
+        private static readonly List<TocState> Tocs = new List<TocState>();
+        private static bool _listening;
+
         public static void Install(GAT.PauseMenuBook book)
         {
             var mainMenu = Traverse.Create(book).Field("mainMenu").GetValue<GameObject>();
             if (mainMenu == null) { ModsMenuPlugin.Log.LogWarning("No main menu page found."); return; }
-            if (mainMenu.transform.Find("FTMM_ModsButton") != null) return;
+            if (Tocs.Any(t => t.Book == book)) return;
 
             if (ModsMenuPlugin.DumpLayout.Value) Dump(mainMenu.transform, 0);
 
             var buttons = mainMenu.GetComponentsInChildren<Button>(true);
             Func<string, Button> ByMethod = m => buttons.FirstOrDefault(b => PersistentMethods(b).Contains(m));
             var template = ByMethod("Controls") ?? ByMethod("Graphics") ?? ByMethod("SaveLoad") ?? buttons.FirstOrDefault();
-            var before = ByMethod("QuitGame");
+            var quit = ByMethod("QuitGame");
             if (template == null) { ModsMenuPlugin.Log.LogWarning("No menu button to copy."); return; }
 
             var page = BuildPage(book, mainMenu, template);
             var modsButton = CloneButton(template, "FTMM_ModsButton", () => Strings.Mods, () => Show(book, page));
-            Place(modsButton, template, before);
-            AddToExplicitOrder(mainMenu, modsButton, before);
-            ModsMenuPlugin.Log.LogInfo("Added the Mods button to the main menu.");
+            Place(modsButton, template, quit);
+            AddToExplicitOrder(mainMenu, modsButton, quit);
+
+            var toc = new TocState
+            {
+                Book = book, MainMenu = mainMenu, Template = template, Quit = quit, ModsButton = modsButton,
+                RightPage = modsButton.transform.parent as RectTransform,
+            };
+            Tocs.Add(toc);
+            if (!_listening) { MainMenuButtons.Changed += SyncAll; _listening = true; }
+            Sync(toc);
+            ModsMenuPlugin.Log.LogInfo($"Added the Mods button to the main menu ({MainMenuButtons.Entries.Count} extra button(s) from other mods).");
+        }
+
+        private static void SyncAll()
+        {
+            Tocs.RemoveAll(t => t.Book == null);
+            foreach (var t in Tocs) { try { Sync(t); } catch (Exception e) { ModsMenuPlugin.Log.LogError(e); } }
+        }
+
+        /// <summary>The book is opening or returning to the Table of Contents: re-check visibility and scrolling.</summary>
+        internal static void OnMenuShown(GAT.PauseMenuBook book)
+        {
+            var toc = Tocs.FirstOrDefault(t => t.Book == book);
+            if (toc != null) { try { Sync(toc); } catch (Exception e) { ModsMenuPlugin.Log.LogError(e); } }
+        }
+
+        /// <summary>Create/remove/order/show buttons registered through MainMenuButtons, then fit them on the page.</summary>
+        private static void Sync(TocState toc)
+        {
+            if (toc.ModsButton == null) return;
+            var parent = toc.ModsButton.transform.parent; // Right Page, or the scrolling list once it exists
+
+            foreach (var id in toc.Extras.Keys.ToList())
+                if (!MainMenuButtons.Entries.Any(e => e.Id == id))
+                {
+                    if (toc.Extras[id] != null) UnityEngine.Object.Destroy(toc.Extras[id].gameObject);
+                    toc.Extras.Remove(id);
+                }
+
+            foreach (var e in MainMenuButtons.Entries)
+            {
+                Button b;
+                if (!toc.Extras.TryGetValue(e.Id, out b) || b == null)
+                {
+                    var entry = e;
+                    b = CloneButton(toc.Template, "FTMM_Button_" + e.Id, () => SafeLabel(entry), () =>
+                    {
+                        try { entry.OnClick?.Invoke(); }
+                        catch (Exception ex) { ModsMenuPlugin.Log.LogError($"Menu button '{entry.Id}' failed: {ex}"); }
+                    });
+                    b.transform.SetParent(parent, false);
+                    toc.Extras[e.Id] = b;
+                }
+                bool show = true;
+                try { show = e.Visible == null || e.Visible(); } catch { }
+                b.gameObject.SetActive(show);
+            }
+
+            // Order: extra buttons by Order, with Mods at ModsButtonOrder, all directly above Quit Game.
+            var ordered = MainMenuButtons.Entries.Select(e => new KeyValuePair<int, Button>(e.Order, toc.Extras[e.Id]))
+                .Concat(new[] { new KeyValuePair<int, Button>(MainMenuButtons.ModsButtonOrder, toc.ModsButton) })
+                .OrderBy(kv => kv.Key).Select(kv => kv.Value).ToList();
+            bool quitHere = toc.Quit != null && toc.Quit.transform.parent == parent;
+            foreach (var b in ordered)
+            {
+                b.transform.SetParent(parent, false);
+                // Move to the end first (below Quit), then to Quit's index: that always lands directly above
+                // Quit, so the buttons end up in order with Quit Game last.
+                b.transform.SetAsLastSibling();
+                if (quitHere) b.transform.SetSiblingIndex(toc.Quit.transform.GetSiblingIndex());
+            }
+
+            foreach (var b in toc.Extras.Values) AddToExplicitOrder(toc.MainMenu, b, toc.Quit);
+            FitTableOfContents(toc);
+        }
+
+        private static string SafeLabel(MainMenuButtons.Entry e)
+        {
+            try { return e.Label() ?? e.Id; } catch { return e.Id; }
+        }
+
+        /// <summary>If the buttons no longer fit on the page, turn the list into a scrolling one (once).</summary>
+        private static void FitTableOfContents(TocState toc)
+        {
+            if (toc.Scroller != null) { toc.Scroller.Refresh(); return; }
+            var page = toc.RightPage;
+            if (page == null) return;
+            LayoutRebuilder.ForceRebuildLayoutImmediate(page);
+            float needed = LayoutUtility.GetPreferredHeight(page);
+            if (needed <= page.rect.height + 0.5f) return;
+            toc.Scroller = TocScroller.Build(toc.Book, page, toc.Template);
+            ModsMenuPlugin.Log.LogInfo($"Table of Contents needs {needed:0} of {page.rect.height:0} px: scrolling enabled.");
         }
 
         /// <summary>
@@ -365,6 +760,7 @@ namespace FamilyTimeModsMenu
             var order = t.GetValue<Selectable[]>();
             if (order == null || order.Length == 0) return;
             var list = order.ToList();
+            if (list.Contains(button)) return;
             int idx = before != null ? list.IndexOf(before) : -1;
             if (idx < 0) list.Add(button); else list.Insert(idx, button);
             t.SetValue(list.ToArray());

@@ -59,7 +59,14 @@ async function installBepInEx(manager, onProgress) {
   const { version, url } = await latestBepInEx();
   const zip = path.join(manager.tempDir(), `BepInEx-${version}.zip`);
   await download(url, zip, onProgress);
-  return installBepInExFromZip(manager, zip, version);
+  const res = installBepInExFromZip(manager, zip, version);
+  res.corlibs = await ensureCorlibs(manager);
+  return res;
+}
+
+/** Family Time strips its .NET libraries; give BepInEx full copies so it can start. */
+function ensureCorlibs(manager) {
+  return require('./corlibs').ensureCorlibs(manager);
 }
 
 function installBepInExFromZip(manager, zipPath, version) {
@@ -76,6 +83,8 @@ function installBepInExFromZip(manager, zipPath, version) {
   // Make sure it loads first.
   const order = manager.profile.order.filter(id => id !== 'bepinex');
   manager.setOrder(['bepinex', ...order]);
+  // Comes with the built-in Mods Menu (adds a Mods button to the game's main menu).
+  require('./builtins').ensureModsMenu(manager);
   return res;
 }
 
@@ -117,4 +126,4 @@ async function installFromCatalog(manager, entry, onProgress) {
   return res;
 }
 
-module.exports = { latestBepInEx, installBepInEx, installBepInExFromZip, browse, installFromCatalog, download };
+module.exports = { latestBepInEx, installBepInEx, installBepInExFromZip, ensureCorlibs, browse, installFromCatalog, download };

@@ -20,6 +20,20 @@ Built for the current itch build (`Family_Time_Ep_4_WINDOWS_DX11_b130`, Unity 60
 - **Mod authoring**: **Create a new mod** sets up a mod folder (a language mod starts as a copy of the game's English text), and **Export** zips it up to share.
 - **Play** applies your mods, then launches the game.
 
+## In-game Mods menu
+
+When BepInEx is installed, the manager also installs its built-in **Mods Menu** mod. It adds a **Mods** button to the game's main menu book (the Table of Contents), copied from the game's own buttons, so it uses the same font, tag style and click sound. The button opens a two-page spread:
+- **Left page:** the mods that are turned on, as tag buttons, 6 per spread. With more mods, the book's own page arrows appear in the top corners, with a page number (e.g. "1 / 3") under the list. Pages also turn with the gamepad shoulder buttons (like the game's tutorial pages) and Page Up/Page Down.
+- **Right page:** the selected mod's version, author, type and description, plus Back.
+
+It follows the game's language setting for its own text, and keyboard/gamepad navigation works through the game's menu system.
+
+- **Where the list comes from:** before every Apply/Play the manager writes `BepInEx/plugins/FamilyTimeModsMenu/mods.txt`. It lists the mods that are turned on, not counting BepInEx itself or the Mods Menu.
+- **Testing the layout:** set `SampleModCount` in `BepInEx/config/com.arklo.familytime.modsmenu.cfg` to show that many made-up mods instead of the real list. Set it back to 0 afterwards.
+- **Turning it off:** players can switch the Mods Menu off in the Library like any mod. It can't be deleted, because it's part of the manager, and it updates automatically with new manager versions.
+- **Source:** `plugin/ModsMenu/ModsMenuPlugin.cs` (BepInEx 5 + Harmony). The compiled plugin is in `vendor/plugins/FamilyTimeModsMenu/`.
+- **Rebuilding it:** install Mono, then run `REFS=<folder> plugin/build.sh`, where `<folder>` contains the game's `FamilyTime_Data/Managed` DLLs (including `Unity.InputSystem.dll`) plus `BepInEx.dll` and `0Harmony.dll` from `BepInEx/core`. Those DLLs belong to the game and BepInEx, so they aren't in this repo. Compile against the game's own (stripped) Unity DLLs: if something doesn't compile, it doesn't exist in this game.
+
 ## Running it
 
 - **Just use it**: run `FamilyTimeModManager-1.0.0-portable.exe`. There's no installer. Settings and mods are kept in `%APPDATA%\Family Time Mod Manager`.
@@ -27,7 +41,7 @@ Built for the current itch build (`Family_Time_Ep_4_WINDOWS_DX11_b130`, Unity 60
   ```
   npm install
   npm start          # run in dev mode
-  npm test           # engine tests
+  npm test           # engine tests (set FTMM_GAME_DIR=<game folder> to also check a real install)
   npm run dist       # build dist/ (portable exe + zip)
   ```
 
@@ -75,6 +89,27 @@ my-mod.zip
 | Lore books | `StreamingAssets/Languages/<lang>.lore` | Sections start with `@id`, then a `#Title` line, then the text. |
 | Gameplay / code | `BepInEx/plugins/<mod>/YourMod.dll` | BepInEx 5 + Harmony. Reference `FamilyTime_Data/Managed/Assembly-CSharp.dll` and the `UnityEngine.*.dll`s. |
 
+### BepInEx and stripped .NET libraries
+
+Family Time is built with Unity's managed code stripping, so its `mscorlib.dll`, `System.dll` and `System.Core.dll` are missing types BepInEx needs. With only BepInEx installed, the game crashes on launch.
+
+The fix is to give BepInEx full copies of those libraries in `BepInEx/unstripped_corlib/` and point `dll_search_path_override` in `doorstop_config.ini` at them. The game's own files are never changed. The libraries must be:
+- **the Windows build.** The macOS/Linux build calls `System.Native`, which doesn't exist on Windows, so `Random`, `Guid` and `Dictionary` all fail and the game can't reach its menus. The manager refuses non-Windows libraries.
+- **from the exact Unity version the game uses** (shown in Settings, read from `UnityPlayer.dll`).
+
+**The manager includes these libraries** for the Unity version the game currently uses (`vendor/corlibs/6000.2.12f1/win/`, built into the app). Pressing **Settings → BepInEx → Download & install latest** downloads BepInEx and adds the libraries, so players don't need Unity. Existing BepInEx setups get them automatically on the next Apply/Play. See `vendor/corlibs/THIRD-PARTY-NOTICES.txt` for where they come from and their license (Mono class libraries, MIT).
+
+If the game moves to a Unity version the manager doesn't include, BepInEx stays switched off until either:
+- a newer manager adds that version, or
+- that exact Unity Editor is installed through Unity Hub (**Install in Unity Hub** opens it at the right version; the manager checks Unity Hub's default and custom install folders), or
+- you point the manager at a folder or zip yourself.
+
+**Adding a new Unity version (for maintainers):** install that Unity Editor version, copy the game's .NET libraries (the `mscorlib`, `System.*` and `Mono.*` names in the game's `Managed` folder) from `Editor\Data\MonoBleedingEdge\lib\mono\unityjit-win32` into `vendor/corlibs/<version>/win/`, then rebuild.
+
+Until valid libraries are in place, the manager sets `enabled = false` in the deployed `doorstop_config.ini`. BepInEx stays installed but inactive, so the game still starts normally.
+
+Only .NET base libraries the game already ships (`mscorlib`, `System.*`, `Mono.*`) are overridden. Unity's own modules are never replaced.
+
 Tip: a text mod that replaces `english.language` must contain the **whole** file, because the game uses it as the master key list. If a game update adds new keys, re-copy the file and reapply your changes.
 
 ## Catalog format (the "Browse" tab)
@@ -111,6 +146,9 @@ src/core/library.js  mod storage, zip import and auto-detection, scaffolding, ex
 src/core/deploy.js   deploy engine: plan, conflicts, backup and restore, drift detection
 src/core/manager.js  settings, profiles, load order; ties everything together
 src/core/online.js   BepInEx download, catalogs
+src/core/corlibs.js  unstripped .NET libraries so BepInEx can start on this game
+src/core/builtins.js the built-in Mods Menu mod and its mods.txt
+plugin/              source of the in-game Mods Menu plugin
 src/main.js          Electron main process and IPC
 src/renderer/        the UI (plain HTML/CSS/JS)
 test/                engine tests (node --test)

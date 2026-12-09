@@ -37,10 +37,22 @@ function ensureDir(d) { fs.mkdirSync(d, { recursive: true }); }
 
 function copyFile(src, dest) {
   ensureDir(path.dirname(dest));
+  // A read-only destination (e.g. left by a previous copy) would block overwriting.
+  try { if (fs.existsSync(dest)) fs.chmodSync(dest, fs.statSync(dest).mode | 0o200); } catch {}
   fs.copyFileSync(src, dest);
+  // copyFile keeps the source's read-only flag; make sure the manager can update or remove it later.
+  try { fs.chmodSync(dest, fs.statSync(dest).mode | 0o200); } catch {}
 }
 
-function rmrf(p) { fs.rmSync(p, { recursive: true, force: true }); }
+function rmrf(p) {
+  try { fs.rmSync(p, { recursive: true, force: true }); }
+  catch (e) {
+    // Read-only files can block deletion on Windows: make everything writable and retry.
+    if (e.code !== 'EPERM' && e.code !== 'EACCES') throw e;
+    for (const rel of walk(p)) { try { fs.chmodSync(path.join(p, rel), 0o666); } catch {} }
+    fs.rmSync(p, { recursive: true, force: true });
+  }
+}
 
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')); }

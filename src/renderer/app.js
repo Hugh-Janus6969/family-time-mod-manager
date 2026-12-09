@@ -99,7 +99,7 @@ function renderLibrary() {
       <div class="thumb" ${thumb}>${m.preview ? '' : esc(m.name[0] || '?').toUpperCase()}</div>
       <label class="toggle" title="${m.enabled ? 'Turn off' : 'Turn on'}"><input type="checkbox" data-toggle="${esc(m.id)}" ${m.enabled ? 'checked' : ''}><span></span></label>
       <div class="mod-main">
-        <div class="mod-title"><span class="mod-name">${esc(m.name)}</span><span class="mod-ver">v${esc(m.version)} · ${esc(m.author)}</span><span class="tag ${m.type}">${typeLabel(m.type)}</span></div>
+        <div class="mod-title"><span class="mod-name">${esc(m.name)}</span><span class="mod-ver">v${esc(m.version)} · ${esc(m.author)}</span><span class="tag ${m.type}">${typeLabel(m.type)}</span>${m.builtIn ? '<span class="tag framework">Built-in</span>' : ''}</div>
         <div class="mod-desc">${esc(m.description || `${m.files.length} file${m.files.length === 1 ? '' : 's'}`)}</div>
         ${m.warnings.map(w => `<div class="mod-warn">⚠ ${esc(w)}</div>`).join('')}
         ${confText}
@@ -108,7 +108,7 @@ function renderLibrary() {
         <button data-act="info" title="Details & edit">ⓘ</button>
         <button data-act="folder" title="Open mod folder">📂</button>
         <button data-act="export" title="Export as .zip to share">⤴</button>
-        <button data-act="remove" class="del" title="Delete from library">🗑</button>
+        ${m.builtIn ? '' : '<button data-act="remove" class="del" title="Delete from library">🗑</button>'}
       </div>
     </div>`;
   }).join('');
@@ -419,6 +419,12 @@ function renderSettings() {
   $('#bepStatus').className = `tag ${g.bepinex ? 'ok' : 'no'}`;
   $('#bepStatus').textContent = g.bepinex ? 'In game folder' : (bep ? (bep.enabled ? 'Press Apply' : 'Turned off') : 'Not installed');
   $('#bepInstall').textContent = bep ? `Reinstall latest (have ${bep.version})` : 'Download & install latest';
+  $('#corlibsBox').classList.toggle('show', !!(g.valid && g.stripped && bep));
+  $('#corlibsStatus').className = `tag ${g.corlibs ? 'ok' : 'no'}`;
+  $('#corlibsStatus').textContent = g.corlibs ? `Added${bep && bep.unstrippedCorlibs ? ` (${bep.unstrippedCorlibs})` : ''}` : 'Missing';
+  $('#corlibsUnity').textContent = `Unity ${g.unity || 'unknown'}`;
+  $('#corlibsHub').style.display = g.corlibs ? 'none' : '';
+  $('#corlibsSteps').style.display = g.corlibs ? 'none' : '';
   if (document.activeElement !== $('#repos')) $('#repos').value = S.settings.repositories.join('\n');
   $('#autoDeploy').checked = S.settings.autoDeploy;
   if (document.activeElement !== $('#launchArgs')) $('#launchArgs').value = S.settings.launchArgs || '';
@@ -451,16 +457,31 @@ $('#saveRepos').onclick = async () => {
   await refresh();
   catalog = null;
 };
+function reportCorlibs(c) {
+  if (!c || !c.needed) return;
+  if (c.ok) toast(`Full .NET libraries ready${c.count ? ` (${c.count} files from ${esc(c.source)})` : ''}. Press Apply or Play.`);
+  else toast(`<b>BepInEx needs full Windows .NET libraries on this game</b>, so it stays switched off inside the game for now.<br>${esc(c.error || '')}<br>See Settings → BepInEx.`, 'warn', 12000);
+}
 $('#bepInstall').onclick = async () => {
   $('#bepInstall').disabled = true;
   $('#bepProgress').classList.add('show');
   try {
     const r = await api('bepinex:install');
     toast(`BepInEx ${esc(r.mod.version)} added. Press Apply or Play to put it in the game.`);
+    reportCorlibs(r.corlibs);
     refresh();
   } finally { $('#bepInstall').disabled = false; setTimeout(() => $('#bepProgress').classList.remove('show'), 800); }
 };
-$('#bepZip').onclick = async () => { const r = await api('bepinex:installZip'); if (r) { toast(`BepInEx ${esc(r.mod.version)} added.`); refresh(); } };
+$('#bepZip').onclick = async () => { const r = await api('bepinex:installZip'); if (r) { toast(`BepInEx ${esc(r.mod.version)} added.`); reportCorlibs(r.corlibs); refresh(); } };
+$('#corlibsAuto').onclick = async () => {
+  $('#corlibsAuto').disabled = true;
+  try { reportCorlibs(await api('corlibs:auto')); refresh(); }
+  finally { $('#corlibsAuto').disabled = false; }
+};
+$('#corlibsHub').onclick = () => api('corlibs:openHub');
+const pickCorlibs = kind => async () => { const r = await api('corlibs:pick', kind); if (r) { reportCorlibs(Object.assign({ needed: true, ok: true }, r)); refresh(); } };
+$('#corlibsFolder').onclick = pickCorlibs('folder');
+$('#corlibsZip').onclick = pickCorlibs('zip');
 fmm.on('progress', ({ kind, p }) => {
   if (kind === 'bepinex') $('#bepProgress div').style.width = `${Math.round((p ?? 0.5) * 100)}%`;
 });

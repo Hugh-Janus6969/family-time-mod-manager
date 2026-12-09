@@ -6,6 +6,7 @@ const { spawn } = require('child_process');
 const { Manager } = require('./core/manager');
 const online = require('./core/online');
 const game = require('./core/game');
+const corlibs = require('./core/corlibs');
 
 let win;
 let mgr;
@@ -131,7 +132,18 @@ function registerIpc() {
   handle('bepinex:installZip', async () => {
     const r = await dialog.showOpenDialog(win, { title: 'Pick a BepInEx 5 x64 zip', properties: ['openFile'], filters: [{ name: 'Zip', extensions: ['zip'] }] });
     if (r.canceled) return null;
-    return online.installBepInExFromZip(mgr, r.filePaths[0]);
+    const res = online.installBepInExFromZip(mgr, r.filePaths[0]);
+    res.corlibs = await online.ensureCorlibs(mgr);
+    return res;
+  });
+  handle('corlibs:auto', () => online.ensureCorlibs(mgr));
+  handle('corlibs:openHub', () => shell.openExternal(corlibs.hubLink(mgr.config.gamePath)));
+  handle('corlibs:pick', async kind => {
+    const r = await dialog.showOpenDialog(win, kind === 'zip'
+      ? { title: 'Pick a zip of full Unity .NET libraries', properties: ['openFile'], filters: [{ name: 'Zip', extensions: ['zip'] }] }
+      : { title: 'Pick the folder with full Unity .NET libraries (contains mscorlib.dll)', properties: ['openDirectory'] });
+    if (r.canceled) return null;
+    return corlibs.addCorlibs(mgr, r.filePaths[0], path.basename(r.filePaths[0]));
   });
   handle('browse', () => online.browse(mgr));
   handle('browse:install', entry => online.installFromCatalog(mgr, entry, progress('download')));

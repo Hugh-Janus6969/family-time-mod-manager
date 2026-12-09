@@ -10,6 +10,8 @@ const U = require('./util');
 const game = require('./game');
 const { Library } = require('./library');
 const { Deployer } = require('./deploy');
+const corlibs = require('./corlibs');
+const builtins = require('./builtins');
 
 const DEFAULT_REPOS = [];
 
@@ -28,6 +30,8 @@ class Manager {
     }, U.readJson(this.configFile, {}));
     if (!this.config.profiles[this.config.activeProfile]) this.config.profiles[this.config.activeProfile] = { order: [], enabled: {} };
     this.library = new Library(this.config.libraryPath);
+    // Keep the built-in Mods Menu installed and current whenever BepInEx is in the library.
+    try { builtins.ensureModsMenu(this); } catch (e) { console.error('Mods Menu update failed:', e); }
   }
 
   save() { U.writeJson(this.configFile, this.config); }
@@ -45,7 +49,12 @@ class Manager {
   gameInfo() {
     if (!this.config.gamePath) return { valid: false };
     const info = game.inspect(this.config.gamePath);
-    if (info.valid) info.deploy = new Deployer(this.config.gamePath).status();
+    if (info.valid) {
+      info.deploy = new Deployer(this.config.gamePath).status();
+      info.stripped = corlibs.isStripped(this.config.gamePath);
+      info.corlibs = corlibs.hasCorlibs(this.library);
+      if (info.stripped) info.unityBuild = corlibs.unityBuild(this.config.gamePath);
+    }
     return info;
   }
 
@@ -80,6 +89,9 @@ class Manager {
         }
         if (m.requiresBepInEx && !bepinexAvailable) warnings.push('Needs BepInEx. Install it from the Settings tab.');
         if (m.gameBuild && info.build && m.gameBuild !== info.build) warnings.push(`Made for game build ${m.gameBuild}; you have ${info.build}.`);
+        if (id === 'bepinex' && info.valid && corlibs.isStripped(this.config.gamePath) && !corlibs.hasCorlibs(this.library)) {
+          warnings.push('BepInEx stays switched off inside the game until it has full Windows .NET libraries. Set that up in Settings → BepInEx.');
+        }
       }
       return Object.assign({}, m, { enabled, order: i, warnings });
     });
@@ -111,7 +123,14 @@ class Manager {
 
   deploy() {
     if (!game.isGameDir(this.config.gamePath)) throw new Error('Set the game folder first (Settings tab).');
-    return new Deployer(this.config.gamePath).apply(this.enabledForDeploy());
+    // Built-in Mods Menu: make sure it's current, then tell it which mods are on.
+    builtins.ensureModsMenu(this);
+    builtins.writeModList(this);
+    // On a stripped game, keep BepInEx switched off until it has valid libraries, so the game still runs.
+    const bep = corlibs.syncDoorstop(this);
+    const report = new Deployer(this.config.gamePath).apply(this.enabledForDeploy());
+    report.bepinexActive = bep.bepinexActive;
+    return report;
   }
 
   purge() {
@@ -130,7 +149,10 @@ class Manager {
   }
 
   removeMod(id) {
+    const m = this.library.get(id);
+    if (m && m.builtIn) throw new Error(`${m.name} is built into the manager. Turn it off instead.`);
     this.library.remove(id);
+    if (id === 'bepinex') this.library.remove(builtins.ID); // it can't run without BepInEx
     for (const p of Object.values(this.config.profiles)) {
       p.order = p.order.filter(x => x !== id);
       delete p.enabled[id];

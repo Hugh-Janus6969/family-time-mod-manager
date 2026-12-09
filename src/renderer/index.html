@@ -122,6 +122,17 @@
             <button class="btn ghost" id="openLogs">Open game log</button>
           </div>
           <div class="progress" id="bepProgress"><div></div></div>
+          <div class="corlibs" id="corlibsBox">
+            <h4>Full .NET libraries <span class="tag" id="corlibsStatus"></span></h4>
+            <p class="hint">This game ships trimmed-down .NET libraries that crash BepInEx, so BepInEx needs the full Windows versions for the game's Unity version (<b id="corlibsUnity"></b>). The manager includes them and adds them when you install BepInEx. The game's own files aren't changed.</p>
+            <p class="hint" id="corlibsSteps">This copy of the manager doesn't include libraries for that Unity version (the game may have updated). Until it has them, BepInEx stays switched off inside the game so the game still runs. Update the manager, or install that exact Unity version once through Unity Hub and press <b>Check again</b>.</p>
+            <div class="row gap">
+              <button class="btn primary" id="corlibsHub">Install in Unity Hub</button>
+              <button class="btn" id="corlibsAuto">Check again</button>
+              <button class="btn ghost" id="corlibsFolder">From folder…</button>
+              <button class="btn ghost" id="corlibsZip">From zip…</button>
+            </div>
+          </div>
         </div>
 
         <div class="panel">

@@ -1,0 +1,45 @@
+{
+  "name": "family-time-mod-manager",
+  "version": "1.0.0",
+  "description": "A mod manager for Family Time: install, toggle, order and share mods.",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/",
+    "dist": "electron-builder --win zip portable --x64"
+  },
+  "author": "Arklo",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "adm-zip": "^0.6.1"
+  },
+  "productName": "Family Time Mod Manager",
+  "build": {
+    "appId": "com.arklo.familytimemodmanager",
+    "productName": "Family Time Mod Manager",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "win": {
+      "target": [
+        "zip",
+        "portable"
+      ],
+      "icon": "build/icon.png",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "FamilyTimeModManager-${version}-portable.exe"
+    },
+    "fileAssociations": []
+  }
+}

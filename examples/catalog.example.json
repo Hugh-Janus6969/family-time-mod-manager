@@ -1,0 +1,15 @@
+{
+  "name": "Example Family Time catalog",
+  "mods": [
+    {
+      "id": "my-first-mod",
+      "name": "My First Mod",
+      "version": "1.0.0",
+      "author": "Arklo",
+      "description": "Changes some of the game's menu text.",
+      "download": "https://github.com/YOUR_NAME/family-time-mods/releases/download/v1.0.0/my-first-mod-1.0.0.zip",
+      "tags": ["text"],
+      "gameBuild": "b130"
+    }
+  ]
+}

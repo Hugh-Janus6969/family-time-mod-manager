@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>Family Time Mod Manager</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="sigil">✶</div>
+      <div>
+        <div class="brand-title">Liber Modorum</div>
+        <div class="brand-sub">Family Time mod manager</div>
+      </div>
+    </div>
+
+    <div class="game-card" id="gameCard"></div>
+
+    <nav>
+      <button class="nav active" data-view="library"><span class="ico">❖</span>Library <span class="count" id="navCount"></span></button>
+      <button class="nav" data-view="browse"><span class="ico">✦</span>Browse</button>
+      <button class="nav" data-view="profiles"><span class="ico">❦</span>Profiles</button>
+      <button class="nav" data-view="settings"><span class="ico">⚙</span>Settings</button>
+    </nav>
+
+    <div class="profile-pill" id="profilePill" title="Active profile"></div>
+
+    <button class="play" id="playBtn">
+      <span class="play-label">Play</span>
+      <span class="play-sub" id="playSub">applies mods, then starts the game</span>
+    </button>
+  </aside>
+
+  <main>
+    <!-- LIBRARY -->
+    <section class="view active" id="view-library">
+      <header class="toolbar">
+        <h1>Library</h1>
+        <input class="search" id="search" placeholder="Search mods…" spellcheck="false">
+        <select id="filter">
+          <option value="all">All</option>
+          <option value="enabled">Enabled</option>
+          <option value="disabled">Disabled</option>
+          <option value="language">Language</option>
+          <option value="bepinex">Plugins</option>
+          <option value="files">File mods</option>
+        </select>
+        <div class="spacer"></div>
+        <div class="split">
+          <button class="btn" id="addZip">＋ Add mod</button>
+          <button class="btn icon" id="addMenuBtn" title="More ways to add">▾</button>
+          <div class="menu" id="addMenu">
+            <button data-act="zip">From .zip file…</button>
+            <button data-act="folder">From folder…</button>
+            <button data-act="create">Create a new mod…</button>
+          </div>
+        </div>
+        <button class="btn primary" id="applyBtn" title="Copy enabled mods into the game folder">Apply</button>
+      </header>
+
+      <div class="banner" id="banner"></div>
+      <div class="list" id="modList"></div>
+      <div class="empty" id="emptyLib">
+        <div class="empty-sigil">❖</div>
+        <h2>No mods yet</h2>
+        <p>Drop a mod's <b>.zip</b> anywhere on this window, or use <b>Add mod</b>.<br>Want to make one? Try <a href="#" id="emptyCreate">Create a new mod</a>.</p>
+      </div>
+    </section>
+
+    <!-- BROWSE -->
+    <section class="view" id="view-browse">
+      <header class="toolbar">
+        <h1>Browse</h1>
+        <input class="search" id="browseSearch" placeholder="Search catalogs…" spellcheck="false">
+        <div class="spacer"></div>
+        <button class="btn" id="browseRefresh">↻ Refresh</button>
+      </header>
+      <div class="banner" id="browseBanner"></div>
+      <div class="grid" id="browseGrid"></div>
+      <div class="empty" id="browseEmpty">
+        <div class="empty-sigil">✦</div>
+        <h2>No catalogs added</h2>
+        <p>A catalog is a small JSON file listing mods and their download links. Anyone can host one (a GitHub repo works).<br>Add catalog URLs under <a href="#" data-goto="settings">Settings → Mod catalogs</a>.</p>
+      </div>
+    </section>
+
+    <!-- PROFILES -->
+    <section class="view" id="view-profiles">
+      <header class="toolbar">
+        <h1>Profiles</h1>
+        <div class="spacer"></div>
+        <button class="btn primary" id="newProfile">＋ New profile</button>
+      </header>
+      <p class="hint">Each profile remembers which mods are on and their load order. Switch profiles, then hit Apply or Play.</p>
+      <div class="profiles" id="profileList"></div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section class="view" id="view-settings">
+      <header class="toolbar"><h1>Settings</h1></header>
+      <div class="settings">
+        <div class="panel">
+          <h3>Game folder</h3>
+          <div class="row"><code id="setGamePath">Not set</code></div>
+          <div class="row gap">
+            <button class="btn" id="pickGame">Choose folder…</button>
+            <button class="btn ghost" id="detectGame">Auto-detect</button>
+            <button class="btn ghost" id="openGame">Open folder</button>
+          </div>
+          <div class="kv" id="gameDetails"></div>
+        </div>
+
+        <div class="panel">
+          <h3>BepInEx <span class="tag" id="bepStatus"></span></h3>
+          <p class="hint">BepInEx is the mod loader that lets code mods (.dll plugins) run inside the game. Language and file mods don't need it. It's installed as a normal mod, so turning it off removes it cleanly.</p>
+          <div class="row gap">
+            <button class="btn primary" id="bepInstall">Download &amp; install latest</button>
+            <button class="btn ghost" id="bepZip">Install from zip…</button>
+            <button class="btn ghost" id="openLogs">Open game log</button>
+          </div>
+          <div class="progress" id="bepProgress"><div></div></div>
+        </div>
+
+        <div class="panel">
+          <h3>Mod catalogs</h3>
+          <p class="hint">One URL per line. Each should point to a catalog JSON file (format in the README).</p>
+          <textarea id="repos" rows="4" spellcheck="false" placeholder="https://raw.githubusercontent.com/you/family-time-mods/main/catalog.json"></textarea>
+          <div class="row gap"><button class="btn" id="saveRepos">Save catalogs</button></div>
+        </div>
+
+        <div class="panel">
+          <h3>Behavior</h3>
+          <label class="check"><input type="checkbox" id="autoDeploy"> Apply mods automatically when pressing Play</label>
+          <div class="row"><label>Launch options <input id="launchArgs" placeholder="e.g. -screen-fullscreen 0" spellcheck="false"></label></div>
+          <div class="row"><span class="muted">Mod storage:</span> <code id="libPath"></code></div>
+          <div class="row gap">
+            <button class="btn ghost" id="pickLib">Change…</button>
+            <button class="btn ghost" id="openLib">Open</button>
+          </div>
+        </div>
+
+        <div class="panel danger">
+          <h3>Restore vanilla game</h3>
+          <p class="hint">Removes every file the manager put in the game folder and puts the original files back. Your mod library is kept.</p>
+          <button class="btn danger" id="purgeBtn">Remove all mods from game</button>
+        </div>
+        <div class="about" id="about"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="drop" id="drop"><div><div class="empty-sigil">⬇</div>Drop to add mods</div></div>
+<div class="modal-back" id="modalBack"><div class="modal" id="modal"></div></div>
+<div class="toasts" id="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>
